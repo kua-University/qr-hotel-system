@@ -1,7 +1,8 @@
 const express = require('express');
-const { placeOrder } = require('../controllers/orderController');
+const { placeOrder, getOrderStatus } = require('../controllers/orderController');
 const router = express.Router();
 
 router.post('/', placeOrder);
+router.get('/status', getOrderStatus); 
 
 module.exports = router;
