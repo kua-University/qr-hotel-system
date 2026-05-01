@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const bcrypt = require('bcrypt');
 
 exports.getAllOrders = async (req, res) => {
   try {
@@ -77,7 +78,7 @@ exports.createRoomRequest = async (req, res) => {
 
 exports.getAnalytics = async (req, res) => {
   try {
-    // Sales by period (daily, weekly, monthly, yearly)
+    // 1. Daily sales (for line chart with time range)
     const sales = await pool.query(`
       SELECT 
         DATE_TRUNC('day', created_at) as period,
@@ -85,10 +86,10 @@ exports.getAnalytics = async (req, res) => {
       FROM orders
       GROUP BY period
       ORDER BY period DESC
-      LIMIT 30
+      LIMIT 365
     `);
     
-    // Category breakdown
+    // 2. Category sales (pie chart)
     const categorySales = await pool.query(`
       SELECT mi.category, SUM(oi.quantity * mi.price) as total
       FROM order_items oi
@@ -96,7 +97,7 @@ exports.getAnalytics = async (req, res) => {
       GROUP BY mi.category
     `);
     
-    // Recent comments with ratings
+    // 3. Recent comments with ratings
     const comments = await pool.query(`
       SELECT r.*, mi.name as menu_name
       FROM ratings r
@@ -105,7 +106,7 @@ exports.getAnalytics = async (req, res) => {
       LIMIT 50
     `);
     
-    // Rating distribution
+    // 4. Rating distribution (1‑5 stars)
     const ratingDist = await pool.query(`
       SELECT rating, COUNT(*) as count
       FROM ratings
@@ -113,13 +114,58 @@ exports.getAnalytics = async (req, res) => {
       ORDER BY rating
     `);
     
+    // 5. Menu items with average rating (for rating bar charts per category)
+    const menuItemsWithRatings = await pool.query(`
+      SELECT mi.id, mi.name, mi.category, COALESCE(AVG(r.rating), 0) as avg_rating, COUNT(r.id) as rating_count
+      FROM menu_items mi
+      LEFT JOIN ratings r ON mi.id = r.menu_item_id
+      GROUP BY mi.id
+      ORDER BY mi.category, avg_rating DESC
+    `);
+    
+    // 6. Weekday category order counts (for three bar charts: Foods, Drinks, Specials)
+    const weekdayCategory = await pool.query(`
+      SELECT 
+        EXTRACT(DOW FROM o.created_at) as dow,
+        mi.category,
+        COUNT(*) as order_count
+      FROM orders o
+      JOIN order_items oi ON o.id = oi.order_id
+      JOIN menu_items mi ON oi.menu_item_id = mi.id
+      GROUP BY dow, mi.category
+      ORDER BY dow, mi.category
+    `);
+    
+    // Transform weekdayCategory into three separate arrays for frontend
+    const weekdayMap = { Foods: [], Drinks: [], Specials: [] };
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    for (let i = 0; i <= 6; i++) {
+      weekdayMap.Foods.push({ day: dayNames[i], orders: 0 });
+      weekdayMap.Drinks.push({ day: dayNames[i], orders: 0 });
+      weekdayMap.Specials.push({ day: dayNames[i], orders: 0 });
+    }
+    for (const row of weekdayCategory.rows) {
+      const idx = row.dow;
+      const category = row.category;
+      if (weekdayMap[category] && idx >= 0 && idx <= 6) {
+        weekdayMap[category][idx].orders = parseInt(row.order_count, 10);
+      }
+    }
+    
     res.json({
       sales: sales.rows,
       categorySales: categorySales.rows,
       comments: comments.rows,
-      ratingDistribution: ratingDist.rows
+      ratingDistribution: ratingDist.rows,
+      menuItemsWithRatings: menuItemsWithRatings.rows,
+      weekdayCategoryData: {
+        foods: weekdayMap.Foods,
+        drinks: weekdayMap.Drinks,
+        specials: weekdayMap.Specials
+      }
     });
   } catch (err) {
+    console.error(err);
     res.status(500).json({ message: err.message });
   }
 };
@@ -142,7 +188,6 @@ exports.createStaff = async (req, res) => {
   if (!['admin', 'chef', 'waiter'].includes(role)) {
     return res.status(400).json({ message: 'Invalid role' });
   }
-  const bcrypt = require('bcrypt');
   const hash = await bcrypt.hash(password, 10);
   try {
     await pool.query(
